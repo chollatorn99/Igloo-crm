@@ -464,6 +464,20 @@ export async function renewPolicy(policyId: string, formData?: FormData): Promis
   // Non-fatal: the new policy already exists; surface but don't block.
   if (rpcErr) return { error: `สร้างกรมธรรม์ใหม่แล้ว แต่ติดธง 'ต่อแล้ว' ไม่สำเร็จ: ${rpcErr.message}` };
 
+  // "เจนปิดได้ให้เป็นของเจน": if the person closing this renewal is the assigned
+  // follow-up owner (brand split) rather than the sale owner, hand the customer
+  // to them from here on. Past policies keep their records; only who owns the
+  // customer going forward changes. (Only fires when follow-up != sale owner.)
+  const { data: { user } } = await supabase.auth.getUser();
+  const { data: cust } = await supabase
+    .from("customers")
+    .select("owner_id, followup_owner_id")
+    .eq("id", old.customer_id)
+    .single();
+  if (user && cust && cust.followup_owner_id === user.id && cust.owner_id !== user.id) {
+    await supabase.from("customers").update({ owner_id: user.id }).eq("id", old.customer_id);
+  }
+
   const lbl = await policyLabel(supabase, created.id);
   await logActivity(supabase, {
     action: "renewed",

@@ -9,8 +9,17 @@ type PolicyRow = {
   policy_detail: string | null;
   net_premium: number | null;
   category: { name: string; renewal_reminder_days: number } | null;
-  customer: { id: string; name: string; phone: string | null; owner_id: string; owner: { full_name: string } | null } | null;
+  customer: {
+    id: string; name: string; phone: string | null;
+    owner_id: string; followup_owner_id: string | null;
+    owner: { full_name: string } | null;
+    followup: { full_name: string } | null;
+  } | null;
 };
+
+// Who is responsible for following up this customer's renewal: the assigned
+// follow-up owner (brand split) if set, otherwise the sale owner.
+const effectiveFollowup = (c: PolicyRow["customer"]) => c?.followup_owner_id ?? c?.owner_id ?? null;
 
 // How far past expiry a policy still counts as "urgent follow-up" rather
 // than a lost/win-back case (those live on the history page).
@@ -58,7 +67,7 @@ export default async function RenewalsPage({
     let query = supabase
       .from("policies")
       .select(
-        "id, coverage_end_date, insurance_company, policy_detail, net_premium, category:policy_categories(name, renewal_reminder_days), customer:customers!inner(id, name, phone, owner_id, owner:profiles!customers_owner_id_fkey(full_name))",
+        "id, coverage_end_date, insurance_company, policy_detail, net_premium, category:policy_categories(name, renewal_reminder_days), customer:customers!inner(id, name, phone, owner_id, followup_owner_id, owner:profiles!customers_owner_id_fkey(full_name), followup:profiles!customers_followup_owner_id_fkey(full_name))",
       )
       .eq("deal_status", "win")
       // Only still-open follow-ups: once sales marks the outcome (ต่อแล้ว /
@@ -70,17 +79,23 @@ export default async function RenewalsPage({
       .gte("coverage_end_date", floor)
       .order("coverage_end_date", { ascending: true })
       .range(from, to);
-    if (isManager && sales) query = query.eq("customer.owner_id", sales);
     if (category_id) query = query.eq("category_id", category_id);
     if (q?.trim()) query = query.ilike("customer.name", `%${q.trim().replace(/[%,()]/g, "")}%`);
     return query as unknown as PromiseLike<{ data: PolicyRow[] | null; error: { message: string } | null }>;
   });
 
+  // Scope to one person's follow-up queue by the EFFECTIVE follow-up owner
+  // (brand-split assignment, else the sale owner) — so a customer handed to
+  // เจน shows only in เจน's queue, never also in พี่มุก's. Non-managers see
+  // their own queue; a manager sees everyone, or one person when filtered.
+  const scopeTo = isManager ? (sales || null) : user!.id;
+  const scopedPolicies = scopeTo ? policies.filter((p) => effectiveFollowup(p.customer) === scopeTo) : policies;
+
   // One reminder per customer+category, based on their newest policy — an
   // already-renewed customer's newest end date falls outside the reminder
   // window, so they drop off the list automatically.
   const latestByGroup = new Map<string, PolicyRow>();
-  for (const p of policies) {
+  for (const p of scopedPolicies) {
     if (!p.customer || !p.category) continue;
     if (NON_RENEWAL_CATEGORIES.includes(p.category.name)) continue;
     const key = `${p.customer.id}|${p.category.name}`;
@@ -155,7 +170,7 @@ export default async function RenewalsPage({
             <tr>
               <th className="px-4 py-3">ลูกค้า</th>
               <th className="px-4 py-3">เบอร์โทร</th>
-              {isManager && <th className="px-4 py-3">Sales</th>}
+              {isManager && <th className="px-4 py-3">ผู้ติดตาม</th>}
               <th className="px-4 py-3">ประเภท</th>
               <th className="px-4 py-3">รถ (แบรนด์/รุ่น)</th>
               <th className="px-4 py-3">บริษัทประกัน</th>
@@ -175,7 +190,7 @@ export default async function RenewalsPage({
                   </Link>
                 </td>
                 <td className="px-4 py-3 font-mono text-xs text-slate-600">{p.customer!.phone ?? "-"}</td>
-                {isManager && <td className="px-4 py-3 text-slate-600">{p.customer!.owner?.full_name ?? "-"}</td>}
+                {isManager && <td className="px-4 py-3 text-slate-600">{p.customer!.followup?.full_name ?? p.customer!.owner?.full_name ?? "-"}</td>}
                 <td className="px-4 py-3 text-slate-600">{p.category?.name}</td>
                 <td className="px-4 py-3 text-slate-600">
                   {p.category && CAR_CATEGORIES.includes(p.category.name) ? (p.policy_detail ?? "-") : "-"}
