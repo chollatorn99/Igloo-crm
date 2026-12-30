@@ -377,6 +377,10 @@ function addOneYear(dateStr: string | null): string | null {
 // renewed in the same step.
 export async function renewPolicy(policyId: string, formData?: FormData): Promise<ActionResult> {
   const supabase = await createClient();
+  // Who is closing this renewal — recorded on the new policy as renewed_by_id so
+  // a follow-up person's (e.g. เจน's) renewals can be counted, without changing
+  // who owns the customer.
+  const { data: { user: actingUser } } = await supabase.auth.getUser();
 
   // วันแจ้งงาน chosen by sales drives the revenue date (closed_date) — the
   // dashboard counts by this, not by coverage start. Default: today (Thai).
@@ -439,6 +443,7 @@ export async function renewPolicy(policyId: string, formData?: FormData): Promis
       agent_commission_rate: old.agent_commission_rate,
       customer_discount_amount: old.customer_discount_amount ?? 0,
       renewed_from_policy_id: policyId,
+      renewed_by_id: actingUser?.id ?? null,
       notes: `ต่ออายุจากกรมธรรม์ปี ${oldYear} — แก้ไขประเภท/บริษัท/เบี้ยได้ตามจริง`,
       // Closed the moment "ต่ออายุ" is pressed. The transitions trigger is
       // UPDATE-only, so on this fresh INSERT we set closed_date (= today, the
@@ -464,19 +469,9 @@ export async function renewPolicy(policyId: string, formData?: FormData): Promis
   // Non-fatal: the new policy already exists; surface but don't block.
   if (rpcErr) return { error: `สร้างกรมธรรม์ใหม่แล้ว แต่ติดธง 'ต่อแล้ว' ไม่สำเร็จ: ${rpcErr.message}` };
 
-  // "เจนปิดได้ให้เป็นของเจน": if the person closing this renewal is the assigned
-  // follow-up owner (brand split) rather than the sale owner, hand the customer
-  // to them from here on. Past policies keep their records; only who owns the
-  // customer going forward changes. (Only fires when follow-up != sale owner.)
-  const { data: { user } } = await supabase.auth.getUser();
-  const { data: cust } = await supabase
-    .from("customers")
-    .select("owner_id, followup_owner_id")
-    .eq("id", old.customer_id)
-    .single();
-  if (user && cust && cust.followup_owner_id === user.id && cust.owner_id !== user.id) {
-    await supabase.from("customers").update({ owner_id: user.id }).eq("id", old.customer_id);
-  }
+  // Note: the customer is intentionally NOT reassigned — a customer พี่มุก sold
+  // stays with พี่มุก (sale credit & history unchanged). เจน's renewal is tracked
+  // via renewed_by_id on the new policy above.
 
   const lbl = await policyLabel(supabase, created.id);
   await logActivity(supabase, {

@@ -7,6 +7,13 @@
 alter table customers add column if not exists followup_owner_id uuid references profiles(id);
 create index if not exists customers_followup_owner_idx on customers(followup_owner_id);
 
+-- Who actually pressed "ต่ออายุ" on a policy (the follow-up person). This records
+-- เจน's renewal work WITHOUT moving the customer: the customer stays with the
+-- sale owner (พี่มุก), so sales credit & history don't shift, but we can still
+-- report how many renewals each follow-up person closed.
+alter table policies add column if not exists renewed_by_id uuid references profiles(id);
+create index if not exists policies_renewed_by_idx on policies(renewed_by_id);
+
 -- Security-definer lookup so RLS can test the follow-up owner without recursing
 -- into the customers policy (same pattern as customer_owner_id).
 create or replace function customer_followup_owner_id(p_customer_id uuid)
